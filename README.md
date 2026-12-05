@@ -125,6 +125,21 @@ Or after installing the package globally/linking it:
 zen-fut usage
 ```
 
+For the short answer instead of the full snapshot:
+
+```bash
+zen-fut usage --brief
+```
+
+```text
+Free quota · 2026-12-05 UTC · lower bound from opencode.db
+0 left of ~200 · depleted · resets in 2h 20m · 136 req/h
+  mimo-v2.6-flash-free  287 used · depleted (server rejected)
+  seaglass-alpha-free   25 used · limit unknown
+```
+
+Per-model limits are hidden server-side, so models without a known override honestly report `limit unknown` while sharing the IP's default daily bucket. `depleted (server rejected)` means the server actually returned a `provider.free-limit` error for that model today.
+
 Example shape (trimmed):
 
 ```json

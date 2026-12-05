@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { fetchZenModelCatalog } from "./models.js";
 import { readOpenCodeDbUsage, resolveOpenCodeDbPath } from "./node.js";
 import { ZEN_LIMIT_RESEARCH } from "./research.js";
-import type { OpenCodeDbSnapshot, ZenModelCatalog } from "./types.js";
+import type { ModelUsageReport, OpenCodeDbSnapshot, ZenModelCatalog } from "./types.js";
 import worker from "./worker.js";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -24,6 +24,7 @@ export interface CliArgs {
   dbPath?: string;
   host: string;
   port: number;
+  brief?: boolean;
 }
 
 export interface ServeOptions {
@@ -40,13 +41,14 @@ export interface RunningServer {
 const HELP = `zen-fut - evidence-driven OpenCode Zen free usage tracker
 
 Usage:
-  zen-fut usage [--db <path>]              print today's usage report from opencode.db
+  zen-fut usage [--db <path>] [--brief]     print today's usage report from opencode.db
   zen-fut serve [--db <path>] [--host <addr>] [--port <n>]
   zen-fut help                              show this help
   zen-fut version                           show the package version
 
 Options:
   --db <path>    path to opencode.db (default: $OPENCODE_DB or the OpenCode data dir)
+  --brief, -b    one-screen summary instead of the full JSON snapshot
   --host <addr>  bind address for serve (default: ${DEFAULT_HOST})
   --port <n>     port for serve (default: ${DEFAULT_PORT})
 
@@ -89,11 +91,16 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   let dbPath: string | undefined;
   let host = DEFAULT_HOST;
   let port = DEFAULT_PORT;
+  let brief = false;
 
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
     if (arg === "-h" || arg === "--help") return { command: "help", host, port };
     if (arg === "-v" || arg === "--version") return { command: "version", host, port };
+    if (arg === "-b" || arg === "--brief") {
+      brief = true;
+      continue;
+    }
 
     const equals = arg.indexOf("=");
     const flag = equals === -1 ? arg : arg.slice(0, equals);
@@ -122,6 +129,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
 
   const args: CliArgs = { command: command ?? "help", host, port };
   if (dbPath !== undefined) args.dbPath = dbPath;
+  if (brief) args.brief = true;
   return args;
 }
 
@@ -133,6 +141,51 @@ function json(body: unknown, status = 200): Response {
       "cache-control": "no-store",
     },
   });
+}
+
+function humanizeDuration(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.round(totalSeconds));
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m`;
+  return `${seconds}s`;
+}
+
+function formatModelLine(model: ModelUsageReport, width: number): string {
+  const used = `${model.usedObserved} used`;
+  let state: string;
+  if (model.exhaustedObserved) state = "depleted (server rejected)";
+  else if (model.limitEstimate !== null && model.remainingEstimate !== null) {
+    state = `${model.remainingEstimate} left of ${model.limitEstimate}`;
+  } else state = "limit unknown";
+  return `${model.model.padEnd(width)}  ${used} · ${state}`;
+}
+
+/**
+ * One-screen summary: how much free quota is left, and per model.
+ *
+ * Per-model limits are hidden server-side, so most models honestly report
+ * "limit unknown" while sharing the IP's default daily bucket.
+ */
+export function formatBrief(snapshot: OpenCodeDbSnapshot): string {
+  const free = snapshot.report.free;
+  const lines = [`Free quota · ${free.window.startedAt.slice(0, 10)} UTC · lower bound from opencode.db`];
+
+  const remaining = `${free.remainingEstimate} left of ~${free.effectiveDailyLimitEstimate}`;
+  const reset = `resets in ${humanizeDuration(free.window.secondsUntilReset)}`;
+  const rate =
+    free.rate.source === "insufficient-data" ? "no traffic yet" : `${free.rate.observedRequestsPerHour} req/h`;
+  lines.push(`${remaining} · ${free.status} · ${reset} · ${rate}`);
+
+  if (free.models.length) {
+    const width = Math.max(...free.models.map((model) => model.model.length));
+    for (const model of free.models) lines.push(`  ${formatModelLine(model, width)}`);
+  } else {
+    lines.push("  no free-model requests today");
+  }
+
+  return lines.join("\n");
 }
 
 type UsageResult = { ok: true; snapshot: OpenCodeDbSnapshot } | { ok: false; message: string };
@@ -290,7 +343,8 @@ async function main(argv: readonly string[]): Promise<number> {
     try {
       const options = args.dbPath === undefined ? {} : { dbPath: args.dbPath };
       const snapshot = readOpenCodeDbUsage(options);
-      process.stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`);
+      const output = args.brief ? formatBrief(snapshot) : JSON.stringify(snapshot, null, 2);
+      process.stdout.write(`${output}\n`);
       return 0;
     } catch (error) {
       process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

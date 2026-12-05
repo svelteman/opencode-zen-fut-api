@@ -27,7 +27,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "npm run clean --silent && tsc -p tsconfig.build.json",
+    "build": "npm run clean --silent && tsc -p tsconfig.build.json && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node -e \"require('fs').rmSync('.test-dist',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js && node -e \"require('fs').rmSync('.test-dist',{recursive:true,force:true})\"",
     "check": "npm run typecheck && npm test && npm run build",

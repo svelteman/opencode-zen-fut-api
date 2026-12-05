@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { parseCliArgs, startServer } from "../src/cli.js";
-import { createDb, createTempDir, insertMessage, recentAt } from "./helpers.js";
+import { formatBrief, parseCliArgs, startServer } from "../src/cli.js";
+import { readOpenCodeDbUsage } from "../src/node.js";
+import { createDb, createTempDir, DAY_START_MS, insertMessage, NOW, recentAt } from "./helpers.js";
+
+const HOUR_MS = 3_600_000;
 
 describe("parseCliArgs", () => {
   it("defaults to help with the documented bind address", () => {
@@ -40,6 +43,46 @@ describe("parseCliArgs", () => {
     assert.throws(() => parseCliArgs(["serve", "--port", "abc"]), /Invalid port/);
     assert.throws(() => parseCliArgs(["serve", "--port"]), /Missing value/);
     assert.throws(() => parseCliArgs(["usage", "serve"]), /Unexpected argument/);
+  });
+
+  it("accepts the brief flag in both spellings", () => {
+    assert.equal(parseCliArgs(["usage", "--brief"]).brief, true);
+    assert.equal(parseCliArgs(["usage", "-b"]).brief, true);
+    assert.equal(parseCliArgs(["usage"]).brief, undefined);
+  });
+});
+
+describe("formatBrief", () => {
+  it("prints quota, reset, and per-model usage on one screen", () => {
+    const dbPath = join(createTempDir(), "opencode.db");
+    createDb(dbPath, [
+      { at: DAY_START_MS + HOUR_MS },
+      { at: DAY_START_MS + 2 * HOUR_MS, model: "seaglass-alpha-free" },
+      {
+        at: DAY_START_MS + 3 * HOUR_MS,
+        error: { type: "provider.free-limit", retryAfterMs: 3_600_000 },
+      },
+    ]);
+
+    const lines = formatBrief(readOpenCodeDbUsage({ dbPath, now: NOW })).split("\n");
+
+    assert.equal(lines.length, 4);
+    assert.equal(lines[0], "Free quota · 2026-06-15 UTC · lower bound from opencode.db");
+    assert.match(lines[1] ?? "", /^198 left of ~200 · healthy · resets in /);
+    assert.match(lines[1] ?? "", /req\/h$/);
+    assert.match(lines[2] ?? "", /^ {2}mimo-v2\.6-flash-free {2}1 used · depleted \(server rejected\)$/);
+    assert.match(lines[3] ?? "", /^ {2}seaglass-alpha-free {3}1 used · limit unknown$/);
+  });
+
+  it("reports an empty day in three lines", () => {
+    const dbPath = join(createTempDir(), "opencode.db");
+    createDb(dbPath);
+
+    const lines = formatBrief(readOpenCodeDbUsage({ dbPath, now: NOW })).split("\n");
+
+    assert.equal(lines.length, 3);
+    assert.match(lines[1] ?? "", /^200 left of ~200 · healthy · resets in /);
+    assert.equal(lines[2], "  no free-model requests today");
   });
 });
 
