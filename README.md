@@ -125,11 +125,22 @@ Or after installing the package globally/linking it:
 zen-fut usage
 ```
 
-Example shape:
+Example shape (trimmed):
 
 ```json
 {
-  "dbPath": "~/.local/share/opencode/opencode.db",
+  "dbPath": "/home/you/.local/share/opencode/opencode.db",
+  "observations": [
+    {
+      "at": "2026-06-15T09:13:49.265Z",
+      "model": "mimo-v2.6-flash-free",
+      "providerID": "opencode",
+      "outcome": "completed",
+      "counted": true,
+      "source": "opencode-db",
+      "tokens": { "input": 110080, "output": 125, "reasoning": 164, "cacheRead": 2048, "cacheWrite": 0, "total": 112417 }
+    }
+  ],
   "report": {
     "free": {
       "usedObserved": 137,
@@ -149,23 +160,41 @@ Example shape:
     }
   },
   "diagnostics": {
-    "lowerBound": true
+    "stepFinishRows": 0,
+    "providerErrorRows": 0,
+    "freeLimitRows": 1,
+    "ignoredRows": 0,
+    "lowerBound": true,
+    "note": "One observation equals one assistant message row, which is one inference request. ..."
   }
 }
 ```
 
-### Why it counts `step-finish`, not prompts
+### Why it counts inference requests, not prompts
 
-One human prompt can trigger many LLM calls as the agent uses tools and continues. OpenCode stores those generation steps as `step-finish` parts under the assistant message.
+One human prompt can trigger many LLM calls as the agent uses tools and continues:
 
-Zen's free limiter increments requests. Therefore **counting human messages would dramatically undercount usage**. The DB adapter counts completed `step-finish` parts for `providerID = "opencode"` and free Zen models.
+```text
+1 human prompt
+  -> model call
+  -> tool call
+  -> model continuation
+  -> tool call
+  -> model continuation
+
+= 1 prompt, but several inference requests
+```
+
+Zen's free limiter increments requests. Therefore **counting human messages would dramatically undercount usage**.
+
+OpenCode's schema also defines `step-finish` parts under the assistant message, but current builds leave `session_part` empty: each generation step is persisted as its own `session_message` row with `type = "assistant"`, and `data.finish`, `data.tokens`, and `data.error` describe that single call. The DB adapter therefore counts those rows for `providerID = "opencode"` and free Zen models — one row, one request. `diagnostics.stepFinishRows` reports how many `step-finish` parts were found so a build that does write them is visible instead of silently miscounted.
 
 The DB path is still a lower bound because it cannot see:
 
 - another device sharing your public IP,
 - another user behind the same NAT/CGNAT,
 - direct Zen API calls outside this OpenCode database,
-- some transient retry attempts that never become a completed step.
+- some transient retry attempts that never become a persisted message.
 
 When the database contains a persisted `FreeUsageLimitError`, the tracker marks depletion but does **not** increment used requests because the server rejects that request before `track()`.
 

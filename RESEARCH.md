@@ -287,7 +287,9 @@ Current storage sources:
 - https://github.com/anomalyco/opencode/blob/dev/packages/schema/src/v1/session.ts
 - https://github.com/anomalyco/opencode/blob/dev/packages/opencode/src/session/processor.ts
 
-OpenCode stores session messages and parts in SQLite. A single assistant message can contain multiple `step-finish` parts. Each step finish records the tokens/cost for an LLM generation step.
+OpenCode stores session data in SQLite. The schema defines both `session_message` and `session_part` rows, and `step-finish` parts are the documented place where each LLM generation step records its tokens and cost.
+
+Measured against a current production `opencode.db` for this project, `session_part` contains **zero rows**: every generation step is persisted as its own `session_message` row with `type = "assistant"`, and `data.finish`, `data.tokens`, and `data.error` describe that single call. The same database holds 8,812 assistant messages against 682 user messages, and tracing one prompt through a session produced 8 assistant rows.
 
 For a coding agent this distinction is critical:
 
@@ -299,10 +301,10 @@ For a coding agent this distinction is critical:
   -> tool call
   -> model continuation
 
-= 1 prompt, but ~3 inference requests
+= 1 prompt, but ~5 inference requests
 ```
 
-Therefore the local tracker counts free-model `step-finish` rows, not user prompts or assistant-message count.
+Therefore the local tracker counts free-model assistant message rows, not user prompts, and exposes `diagnostics.stepFinishRows` so that a build which does write `step-finish` parts is visible rather than silently miscounted.
 
 ### Remaining blind spots
 
