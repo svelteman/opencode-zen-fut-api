@@ -5,10 +5,16 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { quotaStatus } from "./core.js";
 import { fetchZenModelCatalog } from "./models.js";
 import { readOpenCodeDbUsage, resolveOpenCodeDbPath } from "./node.js";
 import { ZEN_LIMIT_RESEARCH } from "./research.js";
-import type { ModelUsageReport, OpenCodeDbSnapshot, ZenModelCatalog } from "./types.js";
+import type {
+  FreeUsageReport,
+  ModelUsageReport,
+  OpenCodeDbSnapshot,
+  ZenModelCatalog,
+} from "./types.js";
 import worker from "./worker.js";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -152,37 +158,71 @@ function humanizeDuration(totalSeconds: number): string {
   return `${seconds}s`;
 }
 
-function formatModelLine(model: ModelUsageReport, width: number): string {
+function formatRange(min: number, max: number): string {
+  return min === max ? String(min) : `${min}–${max}`;
+}
+
+function roundPercent(value: number): number {
+  return Math.round(Math.min(100, Math.max(0, value)) * 10) / 10;
+}
+
+/**
+ * The report's status is judged against the lowest limit in the estimate range,
+ * so it can read "depleted" while the same report says 0-68 left. Only surface
+ * a status word when every limit in the range agrees on it.
+ */
+function statusAcrossRange(free: FreeUsageReport["free"]): string | null {
+  const limitMax = free.effectiveDailyLimitRange.max;
+  const optimisticPercent = limitMax > 0 ? roundPercent((free.remainingRange.max / limitMax) * 100) : 0;
+  return quotaStatus(optimisticPercent) === free.status ? free.status : null;
+}
+
+function formatModelLine(model: ModelUsageReport, free: FreeUsageReport["free"], width: number): string {
   const used = `${model.usedObserved} used`;
-  let state: string;
-  if (model.exhaustedObserved) state = "depleted (server rejected)";
-  else if (model.limitEstimate !== null && model.remainingEstimate !== null) {
-    state = `${model.remainingEstimate} left of ${model.limitEstimate}`;
-  } else state = "limit unknown";
-  return `${model.model.padEnd(width)}  ${used} · ${state}`;
+  let left: string;
+  if (model.exhaustedObserved) {
+    left = "0 left (server rejected)";
+  } else if (model.limitEstimate !== null && model.remainingEstimate !== null) {
+    left = `${model.remainingEstimate} left of ${model.limitEstimate}`;
+  } else {
+    // No per-model override is published, so the model rides the IP's default bucket.
+    left = `${formatRange(free.remainingRange.min, free.remainingRange.max)} left (shared bucket)`;
+  }
+  return `${model.model.padEnd(width)}  ${used} · ${left}`;
 }
 
 /**
  * One-screen summary: how much free quota is left, and per model.
  *
- * Per-model limits are hidden server-side, so most models honestly report
- * "limit unknown" while sharing the IP's default daily bucket.
+ * Per-model limits are hidden server-side, so most models honestly fall back to
+ * the shared daily bucket and show the estimate range instead of a false exact.
  */
 export function formatBrief(snapshot: OpenCodeDbSnapshot): string {
   const free = snapshot.report.free;
   const lines = [`Free quota · ${free.window.startedAt.slice(0, 10)} UTC · lower bound from opencode.db`];
 
-  const remaining = `${free.remainingEstimate} left of ~${free.effectiveDailyLimitEstimate}`;
-  const reset = `resets in ${humanizeDuration(free.window.secondsUntilReset)}`;
-  const rate =
-    free.rate.source === "insufficient-data" ? "no traffic yet" : `${free.rate.observedRequestsPerHour} req/h`;
-  lines.push(`${remaining} · ${free.status} · ${reset} · ${rate}`);
+  const headline = [
+    `${formatRange(free.remainingRange.min, free.remainingRange.max)} left of ` +
+      formatRange(free.effectiveDailyLimitRange.min, free.effectiveDailyLimitRange.max),
+    statusAcrossRange(free) ?? "",
+    `resets in ${humanizeDuration(free.window.secondsUntilReset)}`,
+    free.rate.source === "insufficient-data" ? "no traffic yet" : `${free.rate.observedRequestsPerHour} req/h`,
+  ].filter(Boolean);
+  lines.push(headline.join(" · "));
 
   if (free.models.length) {
     const width = Math.max(...free.models.map((model) => model.model.length));
-    for (const model of free.models) lines.push(`  ${formatModelLine(model, width)}`);
+    for (const model of free.models) lines.push(`  ${formatModelLine(model, free, width)}`);
   } else {
     lines.push("  no free-model requests today");
+  }
+
+  const transient = snapshot.diagnostics.transientFreeLimitRows;
+  if (transient > 0) {
+    lines.push(
+      `${transient} free-limit rejection${transient === 1 ? "" : "s"} recovered later — ` +
+        "treated as short-window, not exhaustion",
+    );
   }
 
   return lines.join("\n");

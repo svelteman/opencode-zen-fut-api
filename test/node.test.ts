@@ -107,6 +107,7 @@ describe("readOpenCodeDbUsage", () => {
     assert.equal(snapshot.report.free.exhaustionEventsObserved, 1);
     assert.equal(snapshot.report.source.limitEvents, 1);
     assert.equal(snapshot.diagnostics.freeLimitRows, 1);
+    assert.equal(snapshot.diagnostics.transientFreeLimitRows, 0);
 
     const rejected = snapshot.observations.find((observation) => observation.outcome === "free-limit");
     assert.equal(rejected?.counted, false);
@@ -116,6 +117,29 @@ describe("readOpenCodeDbUsage", () => {
     assert.equal(model?.exhaustedObserved, true);
     assert.equal(model?.status, "depleted");
     assert.equal(model?.remainingEstimate, 0);
+  });
+
+  it("treats a rejection followed by later successes as transient", () => {
+    const dbPath = join(createTempDir(), "opencode.db");
+    createDb(dbPath, [
+      { at: DAY_START_MS + HOUR_MS },
+      { at: DAY_START_MS + 2 * HOUR_MS, error: { type: "provider.free-limit", retryAfterMs: 3_600_000 } },
+      { at: DAY_START_MS + 3 * HOUR_MS },
+    ]);
+
+    const snapshot = readOpenCodeDbUsage({ dbPath, now: NOW });
+
+    assert.equal(snapshot.diagnostics.freeLimitRows, 1);
+    assert.equal(snapshot.diagnostics.transientFreeLimitRows, 1);
+    assert.equal(snapshot.report.free.usedObserved, 2);
+    assert.equal(snapshot.report.free.exhaustionEventsObserved, 0);
+    assert.equal(snapshot.report.free.anyModelExhaustedObserved, false);
+
+    const model = snapshot.report.free.models.find((entry) => entry.model === "mimo-v2.6-flash-free");
+    assert.equal(model?.exhaustedObserved, false);
+    assert.notEqual(model?.status, "depleted");
+    assert.equal(model?.remainingEstimate, null);
+    assert.match(snapshot.diagnostics.note, /treated as a short-window rejection/);
   });
 
   it("counts provider errors as consumed requests", () => {

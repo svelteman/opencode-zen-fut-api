@@ -68,10 +68,25 @@ describe("formatBrief", () => {
 
     assert.equal(lines.length, 4);
     assert.equal(lines[0], "Free quota · 2026-06-15 UTC · lower bound from opencode.db");
-    assert.match(lines[1] ?? "", /^198 left of ~200 · healthy · resets in /);
+    assert.match(lines[1] ?? "", /^198–398 left of 200–400 · healthy · resets in /);
     assert.match(lines[1] ?? "", /req\/h$/);
-    assert.match(lines[2] ?? "", /^ {2}mimo-v2\.6-flash-free {2}1 used · depleted \(server rejected\)$/);
-    assert.match(lines[3] ?? "", /^ {2}seaglass-alpha-free {3}1 used · limit unknown$/);
+    assert.match(lines[2] ?? "", /^ {2}mimo-v2\.6-flash-free {2}1 used · 0 left \(server rejected\)$/);
+    assert.match(lines[3] ?? "", /^ {2}seaglass-alpha-free {3}1 used · 198–398 left \(shared bucket\)$/);
+  });
+
+  it("flags a rejection that recovered later", () => {
+    const dbPath = join(createTempDir(), "opencode.db");
+    createDb(dbPath, [
+      { at: DAY_START_MS + HOUR_MS },
+      { at: DAY_START_MS + 2 * HOUR_MS, error: { type: "provider.free-limit", retryAfterMs: 3_600_000 } },
+      { at: DAY_START_MS + 3 * HOUR_MS },
+    ]);
+
+    const lines = formatBrief(readOpenCodeDbUsage({ dbPath, now: NOW })).split("\n");
+
+    assert.equal(lines.length, 4);
+    assert.match(lines[2] ?? "", /2 used · 198–398 left \(shared bucket\)$/);
+    assert.match(lines[3] ?? "", /^1 free-limit rejection recovered later/);
   });
 
   it("reports an empty day in three lines", () => {
@@ -81,7 +96,7 @@ describe("formatBrief", () => {
     const lines = formatBrief(readOpenCodeDbUsage({ dbPath, now: NOW })).split("\n");
 
     assert.equal(lines.length, 3);
-    assert.match(lines[1] ?? "", /^200 left of ~200 · healthy · resets in /);
+    assert.match(lines[1] ?? "", /^200–400 left of 200–400 · healthy · resets in /);
     assert.equal(lines[2], "  no free-model requests today");
   });
 });

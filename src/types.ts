@@ -144,6 +144,11 @@ export interface OpenCodeDbSnapshot {
     stepFinishRows: number;
     providerErrorRows: number;
     freeLimitRows: number;
+    /**
+     * Rejections that were followed by later successes on the same model.
+     * These are treated as short-window/burst rejections, not daily exhaustion.
+     */
+    transientFreeLimitRows: number;
     ignoredRows: number;
     lowerBound: boolean;
     note: string;

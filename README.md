@@ -133,12 +133,18 @@ zen-fut usage --brief
 
 ```text
 Free quota · 2026-12-05 UTC · lower bound from opencode.db
-0 left of ~200 · depleted · resets in 2h 20m · 136 req/h
-  mimo-v2.6-flash-free  287 used · depleted (server rejected)
-  seaglass-alpha-free   25 used · limit unknown
+0–24 left of 200–400 · resets in 1h 33m · 84 req/h
+  mimo-v2.6-flash-free  351 used · 0–24 left (shared bucket)
+  seaglass-alpha-free   25 used · 0–24 left (shared bucket)
+1 free-limit rejection recovered later — treated as short-window, not exhaustion
 ```
 
-Per-model limits are hidden server-side, so models without a known override honestly report `limit unknown` while sharing the IP's default daily bucket. `depleted (server rejected)` means the server actually returned a `provider.free-limit` error for that model today.
+Reading it:
+
+- **`0–24 left of 200–400`** is a range, not an exact figure. 200/day is the community baseline and 400 is the possible new-IP 2× bonus; pass `ipState` to collapse it to one number.
+- **Per-model limits are hidden server-side**, so models without a known override fall back to the IP's default daily bucket and show that same shared range.
+- **The status word is omitted when the range disagrees with it.** The report's own `status` is judged against the lowest limit in the range, so printing `depleted` next to `0–24 left` would be contradictory.
+- **A rejection that recovered later** (`provider.free-limit` followed by further successes on the same model) is a short-window/burst rejection, not the daily reservoir running dry. It no longer marks the model `depleted`, and `diagnostics.transientFreeLimitRows` reports how many were demoted. It still does not count toward quota, because the server rejects it before tracking.
 
 Example shape (trimmed):
 
@@ -178,6 +184,7 @@ Example shape (trimmed):
     "stepFinishRows": 0,
     "providerErrorRows": 0,
     "freeLimitRows": 1,
+    "transientFreeLimitRows": 1,
     "ignoredRows": 0,
     "lowerBound": true,
     "note": "One observation equals one assistant message row, which is one inference request. ..."

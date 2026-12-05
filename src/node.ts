@@ -133,16 +133,59 @@ function countStepFinishRows(db: DatabaseSync): number {
   }
 }
 
-function buildNote(stepFinishRows: number): string {
+function observationTime(observation: UsageObservation): number {
+  const at = observation.at;
+  const time = at instanceof Date ? at.getTime() : new Date(at).getTime();
+  return Number.isFinite(time) ? time : Number.NaN;
+}
+
+/**
+ * A `provider.free-limit` rejection followed by later successes on the same
+ * model is a short-window/burst rejection, not the daily reservoir running dry.
+ *
+ * Demote it so it cannot mark the model depleted. It still does not count
+ * toward quota, because the server rejected it before tracking.
+ *
+ * @returns how many observations were demoted.
+ */
+function demoteTransientRejections(observations: UsageObservation[]): number {
+  const lastSuccessAt = new Map<string, number>();
+  for (const observation of observations) {
+    if (observation.outcome !== "completed") continue;
+    const time = observationTime(observation);
+    if (!Number.isFinite(time)) continue;
+    const previous = lastSuccessAt.get(observation.model);
+    if (previous === undefined || time > previous) lastSuccessAt.set(observation.model, time);
+  }
+
+  let demoted = 0;
+  for (const observation of observations) {
+    if (observation.outcome !== "free-limit") continue;
+    const rejectedAt = observationTime(observation);
+    const successAt = lastSuccessAt.get(observation.model);
+    if (!Number.isFinite(rejectedAt) || successAt === undefined || successAt <= rejectedAt) continue;
+    observation.outcome = "provider-error";
+    demoted++;
+  }
+  return demoted;
+}
+
+function buildNote(stepFinishRows: number, transientFreeLimitRows: number): string {
   const schema =
     stepFinishRows === 0
       ? "No step-finish parts exist in session_part, so counts come from session_message rows instead."
       : `session_part exposes ${stepFinishRows} step-finish rows; counts still come from session_message rows.`;
+  const transient =
+    transientFreeLimitRows === 0
+      ? ""
+      : ` ${transientFreeLimitRows} free-limit rejection${
+          transientFreeLimitRows === 1 ? " was" : "s were"
+        } followed by later successes and treated as a short-window rejection rather than exhaustion.`;
   return [
     "One observation equals one assistant message row, which is one inference request.",
     "Rows are kept only for the tracked provider IDs and free Zen models.",
     "Free-limit rejections are recorded but not counted because the server rejects them before tracking.",
-    schema,
+    schema + transient,
     "This is a lower bound: it cannot see other clients behind the same public IP or Zen calls made outside this database.",
   ].join(" ");
 }
@@ -229,6 +272,7 @@ export function readOpenCodeDbUsage(options: OpenCodeDbReadOptions = {}): OpenCo
     }
 
     const stepFinishRows = countStepFinishRows(db);
+    const transientFreeLimitRows = demoteTransientRejections(observations);
     const report = analyzeZenFreeUsage(observations, options);
 
     return {
@@ -239,9 +283,10 @@ export function readOpenCodeDbUsage(options: OpenCodeDbReadOptions = {}): OpenCo
         stepFinishRows,
         providerErrorRows,
         freeLimitRows,
+        transientFreeLimitRows,
         ignoredRows,
         lowerBound: true,
-        note: buildNote(stepFinishRows),
+        note: buildNote(stepFinishRows, transientFreeLimitRows),
       },
     };
   } finally {
