@@ -131,6 +131,12 @@ For the short answer instead of the full snapshot:
 zen-fut usage --brief
 ```
 
+To also show free models you haven't used today:
+
+```bash
+zen-fut usage --brief --all-free
+```
+
 ```text
 Free quota · 2026-12-05 UTC · lower bound from opencode.db
 0–24 left of 200–400 · resets in 1h 33m · 84 req/h
@@ -145,6 +151,7 @@ Reading it:
 - **Per-model limits are hidden server-side**, so models without a known override fall back to the IP's default daily bucket and show that same shared range.
 - **The status word is omitted when the range disagrees with it.** The report's own `status` is judged against the lowest limit in the range, so printing `depleted` next to `0–24 left` would be contradictory.
 - **A rejection that recovered later** (`provider.free-limit` followed by further successes on the same model) is a short-window/burst rejection, not the daily reservoir running dry. It no longer marks the model `depleted`, and `diagnostics.transientFreeLimitRows` reports how many were demoted. It still does not count toward quota, because the server rejects it before tracking.
+- **`--all-free`** merges the live Zen free-model catalog so unused-today models appear as `0 used` (no per-model limit is invented; they still show the shared bucket range). Without it, the report only lists models observed in `opencode.db` today.
 
 Example shape (trimmed):
 

@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { quotaStatus } from "./core.js";
+import { emptyTokens, quotaStatus } from "./core.js";
 import { fetchZenModelCatalog } from "./models.js";
 import { readOpenCodeDbUsage, resolveOpenCodeDbPath } from "./node.js";
 import { ZEN_LIMIT_RESEARCH } from "./research.js";
@@ -31,6 +31,7 @@ export interface CliArgs {
   host: string;
   port: number;
   brief?: boolean;
+  allFree?: boolean;
 }
 
 export interface ServeOptions {
@@ -47,7 +48,8 @@ export interface RunningServer {
 const HELP = `zen-fut - evidence-driven OpenCode Zen free usage tracker
 
 Usage:
-  zen-fut usage [--db <path>] [--brief]     print today's usage report from opencode.db
+  zen-fut usage [--db <path>] [--brief] [--all-free]
+                                            print today's usage report from opencode.db
   zen-fut serve [--db <path>] [--host <addr>] [--port <n>]
   zen-fut help                              show this help
   zen-fut version                           show the package version
@@ -55,6 +57,7 @@ Usage:
 Options:
   --db <path>    path to opencode.db (default: $OPENCODE_DB or the OpenCode data dir)
   --brief, -b    one-screen summary instead of the full JSON snapshot
+  --all-free     include every known free Zen model, even with 0 usage today
   --host <addr>  bind address for serve (default: ${DEFAULT_HOST})
   --port <n>     port for serve (default: ${DEFAULT_PORT})
 
@@ -98,6 +101,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   let host = DEFAULT_HOST;
   let port = DEFAULT_PORT;
   let brief = false;
+  let allFree = false;
 
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
@@ -105,6 +109,10 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     if (arg === "-v" || arg === "--version") return { command: "version", host, port };
     if (arg === "-b" || arg === "--brief") {
       brief = true;
+      continue;
+    }
+    if (arg === "--all-free") {
+      allFree = true;
       continue;
     }
 
@@ -136,6 +144,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   const args: CliArgs = { command: command ?? "help", host, port };
   if (dbPath !== undefined) args.dbPath = dbPath;
   if (brief) args.brief = true;
+  if (allFree) args.allFree = true;
   return args;
 }
 
@@ -164,6 +173,47 @@ function formatRange(min: number, max: number): string {
 
 function roundPercent(value: number): number {
   return Math.round(Math.min(100, Math.max(0, value)) * 10) / 10;
+}
+
+function zeroModelReport(model: string): ModelUsageReport {
+  return {
+    model,
+    usedObserved: 0,
+    limitEstimate: null,
+    remainingEstimate: null,
+    remainingPercent: null,
+    status: "unknown",
+    exhaustedObserved: false,
+    bucket: null,
+    confidence: "low",
+    tokens: emptyTokens(),
+    lastObservationAt: null,
+  };
+}
+
+/**
+ * Include known free models that have no rows today so the report answers
+ * "what about model X?" without inventing a per-model limit.
+ */
+export function mergeFreeCatalogModels(snapshot: OpenCodeDbSnapshot, modelIds: readonly string[]): OpenCodeDbSnapshot {
+  const present = new Set(snapshot.report.free.models.map((model) => model.model));
+  const additions = modelIds
+    .filter((modelId) => !present.has(modelId))
+    .sort((a, b) => a.localeCompare(b))
+    .map((modelId) => zeroModelReport(modelId));
+
+  if (additions.length === 0) return snapshot;
+
+  return {
+    ...snapshot,
+    report: {
+      ...snapshot.report,
+      free: {
+        ...snapshot.report.free,
+        models: [...snapshot.report.free.models, ...additions],
+      },
+    },
+  };
 }
 
 /**
@@ -382,7 +432,14 @@ async function main(argv: readonly string[]): Promise<number> {
   if (args.command === "usage") {
     try {
       const options = args.dbPath === undefined ? {} : { dbPath: args.dbPath };
-      const snapshot = readOpenCodeDbUsage(options);
+      let snapshot = readOpenCodeDbUsage(options);
+      if (args.allFree) {
+        const catalog = await fetchZenModelCatalog();
+        snapshot = mergeFreeCatalogModels(
+          snapshot,
+          catalog.free.map((model) => model.id),
+        );
+      }
       const output = args.brief ? formatBrief(snapshot) : JSON.stringify(snapshot, null, 2);
       process.stdout.write(`${output}\n`);
       return 0;

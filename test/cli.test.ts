@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { formatBrief, parseCliArgs, startServer } from "../src/cli.js";
+import { formatBrief, mergeFreeCatalogModels, parseCliArgs, startServer } from "../src/cli.js";
 import { readOpenCodeDbUsage } from "../src/node.js";
 import { createDb, createTempDir, DAY_START_MS, insertMessage, NOW, recentAt } from "./helpers.js";
 
@@ -49,6 +49,52 @@ describe("parseCliArgs", () => {
     assert.equal(parseCliArgs(["usage", "--brief"]).brief, true);
     assert.equal(parseCliArgs(["usage", "-b"]).brief, true);
     assert.equal(parseCliArgs(["usage"]).brief, undefined);
+  });
+
+  it("accepts the all-free flag", () => {
+    assert.equal(parseCliArgs(["usage", "--all-free"]).allFree, true);
+    assert.deepEqual(parseCliArgs(["usage", "--brief", "--all-free"]), {
+      command: "usage",
+      host: "127.0.0.1",
+      port: 8788,
+      brief: true,
+      allFree: true,
+    });
+    assert.equal(parseCliArgs(["usage"]).allFree, undefined);
+  });
+});
+
+describe("mergeFreeCatalogModels", () => {
+  it("adds missing free models as zero-used rows without touching observed ones", () => {
+    const dbPath = join(createTempDir(), "opencode.db");
+    createDb(dbPath, [{ at: DAY_START_MS + HOUR_MS }]);
+    const snapshot = readOpenCodeDbUsage({ dbPath, now: NOW });
+
+    const merged = mergeFreeCatalogModels(snapshot, ["mimo-v2.6-flash-free", "big-pickle", "alpha-free"]);
+
+    assert.deepEqual(
+      merged.report.free.models.map((model) => [model.model, model.usedObserved]),
+      [
+        ["mimo-v2.6-flash-free", 1],
+        ["alpha-free", 0],
+        ["big-pickle", 0],
+      ],
+    );
+
+    const observed = merged.report.free.models[0];
+    assert.equal(observed?.status, "unknown");
+    assert.equal(observed?.lastObservationAt, "2026-06-15T01:00:00.000Z");
+
+    const added = merged.report.free.models.find((model) => model.model === "big-pickle");
+    assert.deepEqual(added?.tokens, { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
+    assert.equal(added?.limitEstimate, null);
+    assert.equal(added?.remainingEstimate, null);
+    assert.equal(added?.status, "unknown");
+    assert.equal(added?.confidence, "low");
+    assert.equal(added?.exhaustedObserved, false);
+
+    // Original snapshot is not mutated.
+    assert.equal(snapshot.report.free.models.length, 1);
   });
 });
 
@@ -98,6 +144,20 @@ describe("formatBrief", () => {
     assert.equal(lines.length, 3);
     assert.match(lines[1] ?? "", /^200–400 left of 200–400 · healthy · resets in /);
     assert.equal(lines[2], "  no free-model requests today");
+  });
+
+  it("shows merged zero-used catalog models with the shared bucket range", () => {
+    const dbPath = join(createTempDir(), "opencode.db");
+    createDb(dbPath, [{ at: DAY_START_MS + HOUR_MS }]);
+    const snapshot = mergeFreeCatalogModels(readOpenCodeDbUsage({ dbPath, now: NOW }), [
+      "mimo-v2.6-flash-free",
+      "big-pickle",
+    ]);
+
+    const lines = formatBrief(snapshot).split("\n");
+
+    assert.match(lines[2] ?? "", /^ {2}mimo-v2\.6-flash-free {2}1 used · 199–399 left \(shared bucket\)$/);
+    assert.match(lines[3] ?? "", /^ {2}big-pickle {12}0 used · 199–399 left \(shared bucket\)$/);
   });
 });
 
