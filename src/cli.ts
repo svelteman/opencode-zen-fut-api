@@ -57,7 +57,7 @@ Usage:
 Options:
   --db <path>    path to opencode.db (default: $OPENCODE_DB or the OpenCode data dir)
   --brief, -b    one-screen summary instead of the full JSON snapshot
-  --all-free     include every known free Zen model, even with 0 usage today
+  --all-free, -a include every known free Zen model, even with 0 usage today
   --host <addr>  bind address for serve (default: ${DEFAULT_HOST})
   --port <n>     port for serve (default: ${DEFAULT_PORT})
 
@@ -111,7 +111,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       brief = true;
       continue;
     }
-    if (arg === "--all-free") {
+    if (arg === "-a" || arg === "--all-free") {
       allFree = true;
       continue;
     }

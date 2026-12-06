@@ -134,7 +134,7 @@ zen-fut usage --brief
 To also show free models you haven't used today:
 
 ```bash
-zen-fut usage --brief --all-free
+zen-fut usage --brief --all-free   # or -a
 ```
 
 ```text

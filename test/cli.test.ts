@@ -53,6 +53,7 @@ describe("parseCliArgs", () => {
 
   it("accepts the all-free flag", () => {
     assert.equal(parseCliArgs(["usage", "--all-free"]).allFree, true);
+    assert.equal(parseCliArgs(["usage", "-a"]).allFree, true);
     assert.deepEqual(parseCliArgs(["usage", "--brief", "--all-free"]), {
       command: "usage",
       host: "127.0.0.1",
